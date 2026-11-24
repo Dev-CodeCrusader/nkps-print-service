@@ -1,6 +1,8 @@
 import { useEffect, useState, useCallback } from 'react'
 import { supabase } from './supabase.js'
-import { currentBrand } from './brands.js'
+import { useBrand, getBrand, setBrand, applyManifest, FONTS } from './brands.js'
+import CropModal from './Crop.jsx'
+import { Icon, Logo, PrinterDot, printerOnline, printerText, describeSettings, HeroArt } from './ui.jsx'
 
 const MODES = { urgent: 'Urgent', high_priority: 'High priority', normal: 'Normal (needs approval)' }
 const STATUS = {
@@ -23,7 +25,7 @@ export default function App() {
 }
 
 function Login() {
-  const brand = currentBrand()
+  const brand = useBrand()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [err, setErr] = useState('')
@@ -37,31 +39,34 @@ function Login() {
     if (error) setErr(error.message)
   }
   return (
-    <main style={{ maxWidth: 380, marginTop: 60 }}>
-      <h2 style={{ color: 'var(--brand)' }}>{brand.name}</h2>
+    <div className="app" style={{ maxWidth: 420, paddingTop: 50 }}>
+      <div className="brandrow" style={{ marginBottom: 20 }}><Logo brand={brand} /><div><b>{brand.name}</b><small>{brand.by}</small></div></div>
+      <div className="hero" style={{ marginBottom: 14 }}>
+        <div><h1>{brand.heroTitle}</h1><p>Sign in to send your prints.</p></div><HeroArt />
+      </div>
       <form className="card" onSubmit={submit}>
         <label>Email</label><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
         <label>Password</label><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={6} />
         {err && <div className="err">{err}</div>}
         <button className="pri">{first ? 'Create first admin account' : 'Sign in'}</button>
-        <div className="muted" style={{ marginTop: 12 }}>
-          <a href="#" onClick={(e) => { e.preventDefault(); setFirst(!first) }}>
-            {first ? 'Back to sign in' : 'First-time setup (admin only)'}
-          </a>
+        <div className="muted" style={{ marginTop: 12, textAlign: 'center' }}>
+          <a href="#" onClick={(e) => { e.preventDefault(); setFirst(!first) }}>{first ? 'Back to sign in' : 'First-time setup (admin only)'}</a>
         </div>
       </form>
-    </main>
+    </div>
   )
 }
 
 function Shell({ session }) {
-  const brand = currentBrand()
+  const brand = useBrand()
   const uid = session.user.id
   const [me, setMe] = useState(null)
   const [printers, setPrinters] = useState([])
   const [modes, setModes] = useState([])
   const [approver, setApprover] = useState(false)
-  const [tab, setTab] = useState('new')
+  const [tab, setTab] = useState('home')
+  const [newType, setNewType] = useState('document')
+  const [, tickState] = useState(0)
 
   const load = useCallback(async () => {
     const [p, up, um, ap] = await Promise.all([
@@ -70,98 +75,226 @@ function Shell({ session }) {
       supabase.from('user_modes').select('mode').eq('user_id', uid),
       supabase.from('printer_approvers').select('printer_id').eq('approver_id', uid),
     ])
-    setMe(p.data); setPrinters((up.data || []).map((x) => x.printers).filter((x) => x?.is_active))
+    setMe(p.data); setPrinters((up.data || []).map((x) => x.printers).filter((x) => x && x.is_active && !x.deleted_at))
     setModes((um.data || []).map((x) => x.mode)); setApprover((ap.data || []).length > 0)
   }, [uid])
-  useEffect(() => { load() }, [load])
+  useEffect(() => { load(); const t = setInterval(() => { load(); tickState((n) => n + 1) }, 15000); return () => clearInterval(t) }, [load])
 
   if (!me) return null
   const isAdmin = me.role === 'admin'
-  const tabs = [['new', 'New print'], ['history', 'My history']]
-  if (approver || isAdmin) tabs.push(['approvals', 'Approvals'])
-  if (isAdmin) tabs.push(['admin', 'Admin'])
+  const go = (t, type) => { if (type) setNewType(type); setTab(t) }
+  const Btn = ({ k, icon, label }) => (
+    <button className={tab === k ? 'on' : ''} onClick={() => go(k)}><Icon n={icon} /><span>{label}</span></button>)
   return (
     <>
-      <header><b>{brand.name}</b>
-        <span className="flex"><span className="muted" style={{ color: '#fff' }}>{me.full_name || me.email}</span>
-          <button className="sec" onClick={() => supabase.auth.signOut()}>Sign out</button></span></header>
-      <nav>{tabs.map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}</nav>
-      <main>
-        {tab === 'new' && <NewPrint uid={uid} printers={printers} modes={modes} done={() => setTab('history')} />}
+      <div className="app">
+        <div className="top">
+          <div className="brandrow"><Logo brand={brand} /><div><b>{brand.name}</b><small>{brand.by}</small></div></div>
+          <button className="avatar" onClick={() => setTab('me')}>{(me.full_name || me.email || '?')[0].toUpperCase()}</button>
+        </div>
+        {tab === 'home' && <Home uid={uid} me={me} printers={printers} go={go} />}
+        {tab === 'new' && <NewPrint key={newType} uid={uid} printers={printers} modes={modes} type={newType} done={() => setTab('history')} />}
         {tab === 'history' && <Jobs mine uid={uid} />}
         {tab === 'approvals' && <Approvals />}
         {tab === 'admin' && isAdmin && <Admin />}
-      </main>
+        {tab === 'me' && <Account me={me} printers={printers} modes={modes} />}
+      </div>
+      <div className="dock">
+        <Btn k="home" icon="home" label="Home" />
+        <Btn k="history" icon="history" label="History" />
+        <button className="fab" onClick={() => go('new', 'document')} aria-label="New print"><Icon n="printer" size={28} /></button>
+        {(approver || isAdmin) ? <Btn k="approvals" icon="check" label="Approvals" /> : null}
+        {isAdmin ? <Btn k="admin" icon="shield" label="Admin" /> : null}
+        <Btn k="me" icon="user" label="Account" />
+      </div>
+    </>
+  )
+}
+
+function Home({ uid, me, printers, go }) {
+  const brand = useBrand()
+  const [jobs, setJobs] = useState([])
+  useEffect(() => {
+    supabase.from('print_jobs').select('id,file_name,status,created_at,settings').eq('user_id', uid).order('created_at', { ascending: false }).limit(8)
+      .then(({ data }) => setJobs(data || []))
+  }, [uid])
+  const types = [['document', 'doc', 'Document'], ['photos', 'image', 'Photos'], ['booklet', 'book', 'Book print']]
+  return (
+    <>
+      <div className="hero">
+        <div><h1>{brand.heroTitle}</h1><p>Hi {(me.full_name || '').split(' ')[0] || 'there'}. {brand.heroText}</p>
+          <button className="pill" onClick={() => go('new', 'document')}>New print</button></div>
+        <HeroArt />
+      </div>
+      <div className="chips">
+        {types.map(([k, ic, l]) => <button key={k} className="chip" onClick={() => go('new', k)}><Icon n={ic} />{l}</button>)}
+      </div>
+      <h3>Printer status</h3>
+      {!printers.length && <div className="card muted">No printer assigned to you yet. Ask your admin.</div>}
+      {printers.map((p) => (
+        <div className="card pstat" key={p.id}>
+          <div><b>{p.name}</b><div className="muted">{printerText(p)}</div></div>
+          <span className="badge" style={printerOnline(p) ? {} : { background: '#fee4e2', color: '#b42318' }}><PrinterDot p={p} />{printerOnline(p) ? 'Online' : 'Offline'}</span>
+        </div>))}
+      <h3>Recent prints <a onClick={() => go('history')}>View all</a></h3>
+      {!jobs.length && <div className="card muted">Nothing printed yet.</div>}
+      <div className="hscroll">
+        {jobs.map((j) => (
+          <div className="tile" key={j.id}>
+            <div className="ft">{(j.file_name.split('.').pop() || 'file').slice(0, 4).toUpperCase()}</div>
+            <b>{j.file_name}</b><div className="muted" style={{ margin: '2px 0 8px' }}>{fmt(j.created_at)}</div><Badge s={j.status} />
+          </div>))}
+      </div>
+    </>
+  )
+}
+
+function Account({ me, printers, modes }) {
+  return (
+    <>
+      <div className="card"><b style={{ fontSize: 18 }}>{me.full_name || 'Your account'}</b><div className="muted">{me.email} · {me.role === 'admin' ? 'Admin' : 'Staff'}</div>
+        <label>Your print modes</label><div>{modes.length ? modes.map((m) => <span key={m} className="badge" style={{ marginRight: 6 }}>{MODES[m]}</span>) : <span className="muted">None assigned</span>}</div>
+        <label>Your printers</label>{printers.map((p) => <div key={p.id}><PrinterDot p={p} />{p.name} <span className="muted">· {printerText(p)}</span></div>)}
+      </div>
+      <button className="bad" style={{ width: '100%', padding: 14 }} onClick={() => supabase.auth.signOut()}>Sign out</button>
     </>
   )
 }
 
 const defaults = { copies: 1, color: 'bw', duplex: 'one-sided', orientation: 'portrait', paper: 'A4', pages: '', per_sheet: 1, scale: 'fit', collate: true }
+const GRID = { 1: [1, 1], 2: [1, 2], 4: [2, 2], 6: [2, 3], 8: [2, 4] }
+const A4 = [595.28, 841.89]
+function gridInfo(per, orient) {
+  let [c, r] = GRID[per]; let [W, H] = A4
+  if (orient === 'landscape') { [c, r] = [r, c]; [W, H] = [H, W] }
+  return { c, r, W, H, aspect: (W - 56 - (c - 1) * 14) / c / ((H - 56 - (r - 1) * 14) / r) }
+}
+const MODE_ICON = { urgent: 'bolt', high_priority: 'clock', normal: 'check' }
 
-function NewPrint({ uid, printers, modes, done }) {
+function NewPrint({ uid, printers, modes, type, done }) {
   const [file, setFile] = useState(null)
+  const [cropped, setCropped] = useState(null)
+  const [preview, setPreview] = useState('')
+  const [cropping, setCropping] = useState(false)
   const [printerId, setPrinterId] = useState('')
   const [mode, setMode] = useState('')
   const [s, setS] = useState(defaults)
+  const [lay, setLay] = useState({ per_page: 2, copies: 2, orientation: 'portrait' })
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   useEffect(() => { if (!printerId && printers[0]) setPrinterId(printers[0].id) }, [printers, printerId])
   useEffect(() => { if (!mode && modes[0]) setMode(modes[0]) }, [modes, mode])
   const set = (k) => (e) => setS({ ...s, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
-  const caps = printers.find((p) => p.id === printerId)?.capabilities || {}
+  const printer = printers.find((p) => p.id === printerId)
+  const caps = printer?.capabilities || {}
+  const gi = gridInfo(lay.per_page, lay.orientation)
 
   if (!printers.length || !modes.length)
     return <div className="card">No printer or print mode has been assigned to your account yet. Ask your admin.</div>
 
+  function pick(e) {
+    const f = e.target.files[0]; setFile(f); setCropped(null); setPreview(''); setErr('')
+    if (!f) return
+    if (type === 'photos') { if (!f.type.startsWith('image/')) return setErr('Please choose a photo (JPG or PNG).'); setCropping(true) }
+  }
+  function cropDone(blob) { setCropped(blob); setPreview(URL.createObjectURL(blob)); setCropping(false) }
+
+  const noDuplex = type === 'booklet' && caps.duplex === false
   async function send(e) {
     e.preventDefault(); setErr('')
     if (!file) return setErr('Choose a file first.')
+    if (type === 'photos' && !cropped) return setErr('Crop the photo first.')
+    let upload = file, settings
+    if (type === 'photos') {
+      upload = new File([cropped], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' })
+      settings = { ...defaults, color: s.color, scale: 'none', orientation: lay.orientation, layout: { type: 'photos', ...lay, copies: Number(lay.copies) } }
+    } else if (type === 'booklet') {
+      settings = { ...defaults, color: s.color, copies: Number(s.copies), duplex: 'short-edge', scale: 'none', layout: { type: 'booklet' } }
+    } else settings = { ...s, copies: Number(s.copies), per_sheet: Number(s.per_sheet) }
     setBusy(true)
-    const path = `${uid}/${crypto.randomUUID()}-${file.name.replace(/[^\w.\-]+/g, '_')}`
-    const up = await supabase.storage.from('print-files').upload(path, file, { contentType: file.type || undefined })
+    const path = `${uid}/${crypto.randomUUID()}-${upload.name.replace(/[^\w.\-]+/g, '_')}`
+    const up = await supabase.storage.from('print-files').upload(path, upload, { contentType: upload.type || undefined })
     if (up.error) { setBusy(false); return setErr(up.error.message) }
     const { error } = await supabase.rpc('submit_print_job', {
       p_printer_id: printerId, p_mode: mode, p_file_path: path, p_file_name: file.name,
-      p_file_type: file.type, p_file_size: file.size, p_page_count: null,
-      p_settings: { ...s, copies: Number(s.copies), per_sheet: Number(s.per_sheet) }, p_notes: notes || null,
+      p_file_type: upload.type, p_file_size: upload.size, p_page_count: null, p_settings: settings, p_notes: notes || null,
     })
     setBusy(false)
     if (error) return setErr(error.message)
     done()
   }
+  const sheets = Math.ceil((Number(lay.copies) || 1) / lay.per_page)
+  const titles = { document: 'Print a document', photos: 'Print photos', booklet: 'Book print (A4 booklet)' }
   return (
-    <form className="card" onSubmit={send}>
-      <label>File (PDF, Word, Excel, PowerPoint, image, text · max 20 MB)</label>
-      <input type="file" onChange={(e) => setFile(e.target.files[0])} />
-      <div className="row">
-        <div><label>Printer</label><select value={printerId} onChange={(e) => setPrinterId(e.target.value)}>
-          {printers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></div>
-        <div><label>Print mode</label><select value={mode} onChange={(e) => setMode(e.target.value)}>
-          {modes.map((m) => <option key={m} value={m}>{MODES[m]}</option>)}</select></div>
+    <form onSubmit={send}>
+      {cropping && file && <CropModal file={file} cellAspect={gi.aspect} onDone={cropDone} onCancel={() => { setCropping(false); setFile(null) }} />}
+      <h3 style={{ marginTop: 4 }}>{titles[type]}</h3>
+      <div className="card">
+        <label style={{ marginTop: 0 }}>{type === 'photos' ? 'Photo (JPG or PNG)' : 'File (PDF, Word, Excel, PowerPoint, image, text · max 20 MB)'}</label>
+        <input type="file" accept={type === 'photos' ? 'image/png,image/jpeg' : undefined} onChange={pick} />
+        {type === 'booklet' && <div className="muted" style={{ marginTop: 8 }}>Your file is arranged as a folded booklet on A4 sheets, printed on both sides. Fold the stack in half to read it like a book.</div>}
+        {type === 'photos' && preview && <div className="flex" style={{ marginTop: 10 }}><img src={preview} alt="" style={{ height: 64, borderRadius: 10 }} />
+          <button type="button" className="sec" onClick={() => setCropping(true)}>Re-crop</button></div>}
       </div>
-      <div className="row">
-        <div><label>Copies</label><input type="number" min="1" max="500" value={s.copies} onChange={set('copies')} /></div>
-        <div><label>Colour</label><select value={s.color} onChange={set('color')}>
-          <option value="bw">Black & white</option>{caps.color !== false && <option value="color">Colour</option>}</select></div>
-        <div><label>Sides</label><select value={s.duplex} onChange={set('duplex')}>
-          <option value="one-sided">Single-sided</option>
-          {caps.duplex !== false && <><option value="long-edge">Double-sided (long edge)</option><option value="short-edge">Double-sided (short edge)</option></>}</select></div>
-        <div><label>Orientation</label><select value={s.orientation} onChange={set('orientation')}>
-          <option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
-        <div><label>Paper size</label><select value={s.paper} onChange={set('paper')}>
-          {(caps.paper_sizes || ['A4']).map((x) => <option key={x}>{x}</option>)}</select></div>
-        <div><label>Page range (blank = all)</label><input placeholder="e.g. 1-3,5" value={s.pages} onChange={set('pages')} /></div>
-        <div><label>Pages per sheet</label><select value={s.per_sheet} onChange={set('per_sheet')}>
-          {[1, 2, 4, 6, 9].map((n) => <option key={n}>{n}</option>)}</select></div>
-        <div><label>Scaling</label><select value={s.scale} onChange={set('scale')}>
-          <option value="fit">Fit to page</option><option value="shrink">Shrink only</option><option value="none">Actual size</option></select></div>
+
+      <div className="card">
+        <div className="muted" style={{ fontWeight: 600, marginBottom: 6 }}>Print mode</div>
+        <div className="chips">
+          {modes.map((m) => <button type="button" key={m} className={`chip ${mode === m ? 'on' : ''}`} onClick={() => setMode(m)}><Icon n={MODE_ICON[m]} />{MODES[m].replace(' (needs approval)', '')}</button>)}
+        </div>
+        <div className="muted">{{ urgent: 'Sent to the printer straight away.', high_priority: 'Held for a short window so you can cancel, then printed.', normal: 'Waits for approval before printing.' }[mode]}</div>
+        <label>Printer</label>
+        <select value={printerId} onChange={(e) => setPrinterId(e.target.value)}>{printers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+        <div className="muted" style={{ marginTop: 6 }}><PrinterDot p={printer} />{printerText(printer)}</div>
+        {!printerOnline(printer) && <div className="muted" style={{ color: '#8a5a00', marginTop: 4 }}>You can still send. Your print waits in the queue and starts when the printer is back.</div>}
       </div>
-      <label className="chk"><input type="checkbox" checked={s.collate} onChange={set('collate')} /> Collate copies</label>
-      <label>Note for approver / operator (optional)</label>
-      <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+
+      <div className="card">
+        {type === 'photos' && <>
+          <div className="row">
+            <div><label style={{ marginTop: 0 }}>Photos per A4 page</label><select value={lay.per_page} onChange={(e) => setLay({ ...lay, per_page: Number(e.target.value) })}>
+              {[1, 2, 4, 6, 8].map((n) => <option key={n}>{n}</option>)}</select></div>
+            <div><label style={{ marginTop: 0 }}>Total copies of the photo</label><input type="number" min="1" max="200" value={lay.copies} onChange={(e) => setLay({ ...lay, copies: e.target.value })} /></div>
+            <div><label style={{ marginTop: 0 }}>Page orientation</label><select value={lay.orientation} onChange={(e) => setLay({ ...lay, orientation: e.target.value })}>
+              <option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
+            <div><label style={{ marginTop: 0 }}>Colour</label><select value={s.color} onChange={set('color')}><option value="bw">Black & white</option>{caps.color !== false && <option value="color">Colour</option>}</select></div>
+          </div>
+          <div className="muted" style={{ marginTop: 10 }}>Preview · {sheets} A4 sheet{sheets > 1 ? 's' : ''}</div>
+          <div className="sheet" style={{ width: gi.W > gi.H ? 260 : 190, aspectRatio: `${gi.W} / ${gi.H}`, gridTemplateColumns: `repeat(${gi.c},1fr)`, gridTemplateRows: `repeat(${gi.r},1fr)` }}>
+            {Array.from({ length: lay.per_page }).map((_, i) => <div key={i}>{preview && i < (Number(lay.copies) || 1) && <img src={preview} alt="" />}</div>)}
+          </div>
+        </>}
+        {type === 'booklet' && <div className="row">
+          <div><label style={{ marginTop: 0 }}>Booklet copies</label><input type="number" min="1" max="200" value={s.copies} onChange={set('copies')} /></div>
+          <div><label style={{ marginTop: 0 }}>Colour</label><select value={s.color} onChange={set('color')}><option value="bw">Black & white</option>{caps.color !== false && <option value="color">Colour</option>}</select></div>
+          {noDuplex && <div className="err">This printer does not do double-sided printing, so Book print is not available on it.</div>}
+        </div>}
+        {type === 'document' && <>
+          <div className="row">
+            <div><label style={{ marginTop: 0 }}>Copies</label><input type="number" min="1" max="500" value={s.copies} onChange={set('copies')} /></div>
+            <div><label style={{ marginTop: 0 }}>Colour</label><select value={s.color} onChange={set('color')}>
+              <option value="bw">Black & white</option>{caps.color !== false && <option value="color">Colour</option>}</select></div>
+            <div><label style={{ marginTop: 0 }}>Sides</label><select value={s.duplex} onChange={set('duplex')}>
+              <option value="one-sided">Single-sided</option>
+              {caps.duplex !== false && <><option value="long-edge">Double-sided (long edge)</option><option value="short-edge">Double-sided (short edge)</option></>}</select></div>
+            <div><label style={{ marginTop: 0 }}>Orientation</label><select value={s.orientation} onChange={set('orientation')}>
+              <option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
+            <div><label style={{ marginTop: 0 }}>Paper size</label><select value={s.paper} onChange={set('paper')}>
+              {(caps.paper_sizes || ['A4']).map((x) => <option key={x}>{x}</option>)}</select></div>
+            <div><label style={{ marginTop: 0 }}>Page range (blank = all)</label><input placeholder="e.g. 1-3,5" value={s.pages} onChange={set('pages')} /></div>
+            <div><label style={{ marginTop: 0 }}>Pages per sheet</label><select value={s.per_sheet} onChange={set('per_sheet')}>
+              {[1, 2, 4, 6, 9].map((n) => <option key={n}>{n}</option>)}</select></div>
+            <div><label style={{ marginTop: 0 }}>Scaling</label><select value={s.scale} onChange={set('scale')}>
+              <option value="fit">Fit to page</option><option value="shrink">Shrink only</option><option value="none">Actual size</option></select></div>
+          </div>
+          <label className="chk" style={{ marginTop: 12 }}><input type="checkbox" checked={s.collate} onChange={set('collate')} /> Collate copies</label>
+        </>}
+        <label>Note for approver / operator (optional)</label>
+        <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+      </div>
       {err && <div className="err">{err}</div>}
-      <button className="pri" disabled={busy}>{busy ? 'Sending…' : 'Send to print'}</button>
+      <button className="pri" disabled={busy || noDuplex}>{busy ? 'Sending…' : 'Send to print'}</button>
     </form>
   )
 }
@@ -171,7 +304,7 @@ function Jobs({ mine, uid }) {
   const [now, setNow] = useState(Date.now())
   const [err, setErr] = useState('')
   const load = useCallback(async () => {
-    let q = supabase.from('print_jobs').select('*, printers(name)').order('created_at', { ascending: false }).limit(100)
+    let q = supabase.from('print_jobs').select('*, printers(name,last_seen_at,os_status)').order('created_at', { ascending: false }).limit(100)
     if (mine) q = q.eq('user_id', uid)
     const { data } = await q; setJobs(data || [])
   }, [mine, uid])
@@ -196,7 +329,8 @@ function Jobs({ mine, uid }) {
       {jobs.map((j) => (
         <div className="card" key={j.id}>
           <div className="flex" style={{ justifyContent: 'space-between' }}><b>{j.file_name}</b><Badge s={j.status} /></div>
-          <div className="muted">{j.printers?.name} · {MODES[j.mode]} · {j.settings.copies} copy · {j.settings.color === 'color' ? 'Colour' : 'B&W'} · {j.settings.duplex} · {j.settings.paper}{j.settings.pages ? ` · pages ${j.settings.pages}` : ''}</div>
+          <div className="muted">{j.printers?.name} · {MODES[j.mode]} · {describeSettings(j.settings)}</div>
+          {['queued', 'ready_for_printing'].includes(j.status) && !printerOnline(j.printers) && <div className="muted" style={{ color: '#8a5a00' }}>Waiting for the printer to come online. It will print automatically.</div>}
           <div className="muted">Sent {fmt(j.created_at)}{j.completed_at ? ` · Finished ${fmt(j.completed_at)}` : ''}{j.review_note ? ` · ${j.review_note}` : ''}{j.error ? ` · Error: ${j.error}` : ''}</div>
           {canCancel(j) && mine && (
             <div className="flex" style={{ marginTop: 8 }}>
@@ -233,11 +367,11 @@ function Approvals() {
       {jobs.map((j) => (
         <div className="card" key={j.id}>
           <b>{j.file_name}</b>
-          <div className="muted">{j.profiles?.full_name || j.profiles?.email} · {j.printers?.name} · {j.settings.copies} copy · {fmt(j.created_at)}</div>
+          <div className="muted">{j.profiles?.full_name || j.profiles?.email} · {j.printers?.name} · {describeSettings(j.settings)} · {fmt(j.created_at)}</div>
           {j.notes && <div>{j.notes}</div>}
           <div className="flex" style={{ marginTop: 8 }}>
             <button className="sec" onClick={() => preview(j)}>Open file</button>
-            <button className="pri" style={{ marginTop: 0 }} onClick={() => review(j.id, true)}>Approve</button>
+            <button className="pri" style={{ marginTop: 0, width: 'auto', padding: '8px 16px', fontSize: 13 }} onClick={() => review(j.id, true)}>Approve</button>
             <button className="bad" onClick={() => review(j.id, false)}>Reject</button>
           </div>
         </div>))}
@@ -250,11 +384,11 @@ function Admin() {
   return (
     <>
       <div className="flex" style={{ marginBottom: 12 }}>
-        {['users', 'printers', 'all jobs', 'settings'].map((k) => (
-          <button key={k} className={sub === k ? 'pri' : 'sec'} style={{ marginTop: 0 }} onClick={() => setSub(k)}>{k}</button>))}
+        {['users', 'printers', 'all jobs', 'branding', 'settings'].map((k) => (
+          <button key={k} className={sub === k ? 'pri' : 'sec'} style={{ marginTop: 0, width: 'auto', padding: '8px 14px', fontSize: 13 }} onClick={() => setSub(k)}>{k}</button>))}
       </div>
       {sub === 'users' && <Users />}{sub === 'printers' && <Printers />}
-      {sub === 'all jobs' && <Jobs />}{sub === 'settings' && <Settings />}
+      {sub === 'all jobs' && <Jobs />}{sub === 'branding' && <Branding />}{sub === 'settings' && <Settings />}
     </>
   )
 }
@@ -342,7 +476,6 @@ function Printers() {
     if (error) alert(error.message)
     load()
   }
-  const online = (p) => p.last_seen_at && Date.now() - new Date(p.last_seen_at) < 60000
   return (
     <>
       <form className="card" onSubmit={add}>
@@ -356,7 +489,7 @@ function Printers() {
       {printers.map((p) => (
         <div className="card" key={p.id}>
           <div className="flex" style={{ justifyContent: 'space-between' }}><b>{p.name}</b>
-            <span className="flex"><span className="muted">{online(p) ? 'Agent online' : 'Agent offline'} · {p.system_name}</span>
+            <span className="flex"><span className="muted"><PrinterDot p={p} />{printerText(p)} · {p.system_name}</span>
               <button className="bad" onClick={() => remove(p)}>Remove printer</button></span></div>
           <label className="chk"><input type="checkbox" checked={p.capabilities.color !== false} onChange={(e) => caps(p, 'color', e.target.checked)} /> Colour</label>
           <label className="chk"><input type="checkbox" checked={p.capabilities.duplex !== false} onChange={(e) => caps(p, 'duplex', e.target.checked)} /> Duplex</label>
@@ -384,6 +517,68 @@ function Settings() {
       <label>"Ready for printing" hold (minutes)</label><input type="number" min="0" value={v.ready_minutes} onChange={(e) => setV({ ...v, ready_minutes: Number(e.target.value) })} />
       {msg && <div className="muted">{msg}</div>}
       <button className="pri" onClick={save}>Save settings</button>
+    </div>
+  )
+}
+
+const PRESETS = [['School green', '#143907', '#E38B2A'], ['Royal blue', '#1e3a8a', '#f59e0b'], ['Maroon', '#7f1d1d', '#eab308'],
+  ['Teal', '#0f5c63', '#fb7185'], ['Purple', '#4c1d95', '#22c55e'], ['Charcoal', '#1f2937', '#14b8a6']]
+
+function Branding() {
+  const b = useBrand()
+  const [snap] = useState(b)
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+  const on = (k) => (e) => setBrand({ [k]: e.target.value })
+  async function logo(e) {
+    const f = e.target.files[0]; if (!f) return
+    setMsg('Uploading logo…')
+    const path = `${b.slug}/logo-${Date.now()}.${f.name.split('.').pop().toLowerCase()}`
+    const { error } = await supabase.storage.from('brand-assets').upload(path, f, { contentType: f.type })
+    if (error) return setMsg(error.message)
+    setBrand({ logo: supabase.storage.from('brand-assets').getPublicUrl(path).data.publicUrl }); setMsg('Logo uploaded. Press Save to keep it.')
+  }
+  async function save() {
+    const x = getBrand()
+    if (!x.id) return setMsg('Could not find this brand in the database. Refresh and try again.')
+    setBusy(true)
+    const { data, error } = await supabase.from('brands').update({
+      name: x.name, tagline: x.by || null, primary_color: x.color, logo_url: x.logo === '/logo.png' ? null : x.logo,
+      theme: { accent: x.accent, radius: x.radius, font: x.font, hero_title: x.heroTitle, hero_text: x.heroText },
+    }).eq('id', x.id).select('id')
+    setBusy(false)
+    if (error || !data?.length) return setMsg(error?.message || 'Not allowed: only admins can change branding.')
+    setBrand({}, true); applyManifest(); setMsg('Saved. Everyone sees the new look the next time they open the app.')
+  }
+  return (
+    <div className="card">
+      <b>Branding for {b.slug.toUpperCase()}</b>
+      <div className="muted">Changes show instantly on this screen. Press Save to apply them for everyone.</div>
+      <label>Colour themes</label>
+      <div className="chips">{PRESETS.map(([n, c, a]) => (
+        <button type="button" key={n} className="chip" onClick={() => setBrand({ color: c, accent: a })}>
+          <span style={{ display: 'flex', gap: 3, justifyContent: 'center', marginBottom: 6 }}><i style={{ width: 16, height: 16, borderRadius: 8, background: c }} /><i style={{ width: 16, height: 16, borderRadius: 8, background: a }} /></span>{n}</button>))}
+      </div>
+      <div className="row">
+        <div><label>Main colour (header, buttons, bar)</label><input type="color" value={b.color} onChange={on('color')} style={{ height: 44, padding: 4 }} /></div>
+        <div><label>Accent colour (highlights, print button)</label><input type="color" value={b.accent} onChange={on('accent')} style={{ height: 44, padding: 4 }} /></div>
+      </div>
+      <div className="row">
+        <div><label>Corner style</label><select value={b.radius} onChange={on('radius')}><option value="small">Sharp</option><option value="medium">Soft</option><option value="large">Very round</option></select></div>
+        <div><label>Font</label><select value={b.font} onChange={on('font')}>{Object.entries(FONTS).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}</select></div>
+      </div>
+      <label>App name</label><input value={b.name} onChange={on('name')} />
+      <label>Line under the name (e.g. By N K PUBLIC SCHOOL)</label><input value={b.by} onChange={on('by')} />
+      <label>Home banner heading (Enter = new line)</label><textarea rows={2} value={b.heroTitle} onChange={on('heroTitle')} />
+      <label>Home banner text</label><input value={b.heroText} onChange={on('heroText')} />
+      <label>Logo (PNG, JPG or WebP, max 2 MB)</label>
+      <div className="flex"><Logo brand={b} /><input type="file" accept="image/png,image/jpeg,image/webp" onChange={logo} style={{ flex: 1 }} />
+        {b.logo !== '/logo.png' && <button type="button" className="sec" onClick={() => setBrand({ logo: '/logo.png' })}>Use default logo</button>}</div>
+      {msg && <div className="muted" style={{ marginTop: 8 }}>{msg}</div>}
+      <div className="flex" style={{ marginTop: 6 }}>
+        <button className="pri" style={{ flex: 1 }} onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save branding'}</button>
+        <button className="sec" style={{ marginTop: 16 }} onClick={() => { setBrand(snap); setMsg('Reverted.') }}>Undo changes</button>
+      </div>
     </div>
   )
 }
