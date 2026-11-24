@@ -268,7 +268,7 @@ function Users() {
   const [msg, setMsg] = useState('')
   const load = useCallback(async () => {
     const [u, p, a, b] = await Promise.all([
-      supabase.from('profiles').select('*').order('created_at'), supabase.from('printers').select('*').order('name'),
+      supabase.from('profiles').select('*').order('created_at'), supabase.from('printers').select('*').is('deleted_at', null).order('name'),
       supabase.from('user_printers').select('*'), supabase.from('user_modes').select('*')])
     setUsers(u.data || []); setPrinters(p.data || []); setUp(a.data || []); setUm(b.data || [])
   }, [])
@@ -324,7 +324,7 @@ function Printers() {
   const [pa, setPa] = useState([])
   const [f, setF] = useState({ name: '', system_name: '' })
   const load = useCallback(async () => {
-    const [p, u, a] = await Promise.all([supabase.from('printers').select('*').order('name'),
+    const [p, u, a] = await Promise.all([supabase.from('printers').select('*').is('deleted_at', null).order('name'),
       supabase.from('profiles').select('id,full_name,email').eq('is_active', true), supabase.from('printer_approvers').select('*')])
     setPrinters(p.data || []); setUsers(u.data || []); setPa(a.data || [])
   }, [])
@@ -336,6 +336,12 @@ function Printers() {
     load()
   }
   async function caps(p, k, v) { await supabase.from('printers').update({ capabilities: { ...p.capabilities, [k]: v } }).eq('id', p.id); load() }
+  async function remove(p) {
+    if (!confirm(`Remove "${p.name}"? Past print records are kept. Users will no longer be able to select it.`)) return
+    const { error } = await supabase.rpc('remove_printer', { p_printer_id: p.id })
+    if (error) alert(error.message)
+    load()
+  }
   const online = (p) => p.last_seen_at && Date.now() - new Date(p.last_seen_at) < 60000
   return (
     <>
@@ -350,7 +356,8 @@ function Printers() {
       {printers.map((p) => (
         <div className="card" key={p.id}>
           <div className="flex" style={{ justifyContent: 'space-between' }}><b>{p.name}</b>
-            <span className="muted">{online(p) ? 'Agent online' : 'Agent offline'} · {p.system_name}</span></div>
+            <span className="flex"><span className="muted">{online(p) ? 'Agent online' : 'Agent offline'} · {p.system_name}</span>
+              <button className="bad" onClick={() => remove(p)}>Remove printer</button></span></div>
           <label className="chk"><input type="checkbox" checked={p.capabilities.color !== false} onChange={(e) => caps(p, 'color', e.target.checked)} /> Colour</label>
           <label className="chk"><input type="checkbox" checked={p.capabilities.duplex !== false} onChange={(e) => caps(p, 'duplex', e.target.checked)} /> Duplex</label>
           <label>Approvers for Normal mode</label>
