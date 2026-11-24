@@ -2,6 +2,9 @@ import { useEffect, useState, useCallback } from 'react'
 import { supabase } from './supabase.js'
 import { useBrand, getBrand, setBrand, applyManifest, FONTS } from './brands.js'
 import ImageEditor from './ImageEditor.jsx'
+import Preview from './Preview.jsx'
+import Thumb from './Thumb.jsx'
+import { fmtBytes } from './preview.js'
 import { Icon, Logo, PrinterDot, printerOnline, printerText, describeSettings, HeroArt } from './ui.jsx'
 
 const MODES = { urgent: 'Urgent', high_priority: 'High priority', normal: 'Normal (needs approval)' }
@@ -161,7 +164,7 @@ function Account({ me, printers, modes }) {
   )
 }
 
-const defaults = { copies: 1, color: 'bw', duplex: 'one-sided', orientation: 'portrait', paper: 'A4', pages: '', per_sheet: 1, scale: 'fit', collate: true }
+const defaults = { copies: 1, color: 'bw', duplex: 'one-sided', orientation: 'auto', paper: 'A4', pages: '', per_sheet: 1, scale: 'fit', collate: true }
 const GRID = { 1: [1, 1], 2: [1, 2], 4: [2, 2], 6: [2, 3], 8: [2, 4] }
 const A4 = [595.28, 841.89]
 function gridInfo(per, orient, mm = 10, gp = 5) {
@@ -183,6 +186,7 @@ function NewPrint({ uid, printers, modes, type, done }) {
   const [lay, setLay] = useState({ per_page: 2, copies: 2, orientation: 'portrait', fit: 'contain', margin: 10, gap: 5, guides: false })
   const [urlText, setUrlText] = useState('')
   const [fetching, setFetching] = useState(false)
+  const [pageCount, setPageCount] = useState(null)
   const [cropFile, setCropFile] = useState(null)
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState(false)
@@ -249,7 +253,7 @@ function NewPrint({ uid, printers, modes, type, done }) {
     if (up.error) { setBusy(false); return setErr(up.error.message) }
     const { error } = await supabase.rpc('submit_print_job', {
       p_printer_id: printerId, p_mode: mode, p_file_path: path, p_file_name: file.name,
-      p_file_type: upload.type, p_file_size: upload.size, p_page_count: null, p_settings: settings, p_notes: notes || null,
+      p_file_type: upload.type, p_file_size: upload.size, p_page_count: type === 'photos' ? Number(lay.copies) || 1 : pageCount, p_settings: settings, p_notes: notes || null,
     })
     setBusy(false)
     if (error) return setErr(error.message)
@@ -304,7 +308,7 @@ function NewPrint({ uid, printers, modes, type, done }) {
             <div><label style={{ marginTop: 0 }}>Gap between photos (mm)</label><input type="number" min="0" max="40" value={lay.gap} onChange={(e) => setLay({ ...lay, gap: e.target.value })} /></div>
           </div>
           <label className="chk" style={{ marginTop: 10 }}><input type="checkbox" checked={lay.guides} onChange={(e) => setLay({ ...lay, guides: e.target.checked })} /> Print cut guides between photos</label>
-          <div className="muted" style={{ marginTop: 6 }}>Preview · {sheets} A4 sheet{sheets > 1 ? 's' : ''}</div>
+          <div className="muted" style={{ marginTop: 6 }}>Preview · {Number(lay.copies) || 1} photo{(Number(lay.copies) || 1) > 1 ? 's' : ''}, {lay.per_page} per page → {sheets} A4 sheet{sheets > 1 ? 's' : ''} of paper (one-sided). Cropped and adjusted exactly as shown below.</div>
           <div className="sheet" style={{ width: gi.W > gi.H ? 260 : 190, aspectRatio: `${gi.W} / ${gi.H}`, gridTemplateColumns: `repeat(${gi.c},1fr)`, gridTemplateRows: `repeat(${gi.r},1fr)`,
             padding: (gi.m * (gi.W > gi.H ? 260 : 190)) / gi.W, gap: (gi.g * (gi.W > gi.H ? 260 : 190)) / gi.W }}>
             {Array.from({ length: lay.per_page }).map((_, i) => <div key={i}>{preview && i < (Number(lay.copies) || 1) && <img src={preview} alt="" style={{ objectFit: lay.fit === 'stretch' ? 'fill' : lay.fit }} />}</div>)}
@@ -324,7 +328,7 @@ function NewPrint({ uid, printers, modes, type, done }) {
               <option value="one-sided">Single-sided</option>
               {caps.duplex !== false && <><option value="long-edge">Double-sided (long edge)</option><option value="short-edge">Double-sided (short edge)</option></>}</select></div>
             <div><label style={{ marginTop: 0 }}>Orientation</label><select value={s.orientation} onChange={set('orientation')}>
-              <option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
+              <option value="auto">Automatic (recommended)</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
             <div><label style={{ marginTop: 0 }}>Paper size</label><select value={s.paper} onChange={set('paper')}>
               {(caps.paper_sizes || ['A4']).map((x) => <option key={x}>{x}</option>)}</select></div>
             <div><label style={{ marginTop: 0 }}>Page range (blank = all)</label><input placeholder="e.g. 1-3,5" value={s.pages} onChange={set('pages')} /></div>
@@ -338,6 +342,7 @@ function NewPrint({ uid, printers, modes, type, done }) {
         <label>Note for approver / operator (optional)</label>
         <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
       </div>
+      {type !== 'photos' && <Preview type={type} file={file} s={s} onPages={setPageCount} />}
       {err && <div className="err">{err}</div>}
       <button className="pri" disabled={busy || noDuplex}>{busy ? 'Sending…' : 'Send to print'}</button>
     </form>
@@ -365,6 +370,11 @@ function Jobs({ mine, uid }) {
     const { error } = await supabase.rpc('cancel_print_job', { p_job_id: id })
     if (error) setErr(error.message); load()
   }
+  async function openFile(j) {
+    const { data, error } = await supabase.storage.from('print-files').createSignedUrl(j.archive_path || j.file_path, 120)
+    if (error) return setErr('This file is no longer stored.')
+    window.open(data.signedUrl, '_blank')
+  }
   const canCancel = (j) => (j.status === 'processing' && new Date(j.cancel_until) > now) || j.status === 'pending_approval'
   const left = (j) => { const s = Math.max(0, Math.round((new Date(j.cancel_until) - now) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
   return (
@@ -372,16 +382,22 @@ function Jobs({ mine, uid }) {
       {err && <div className="err">{err}</div>}
       {!jobs.length && <div className="card muted">No print orders yet.</div>}
       {jobs.map((j) => (
-        <div className="card" key={j.id}>
-          <div className="flex" style={{ justifyContent: 'space-between' }}><b>{j.file_name}</b><Badge s={j.status} /></div>
-          <div className="muted">{j.printers?.name} · {MODES[j.mode]} · {describeSettings(j.settings)}</div>
-          {['queued', 'ready_for_printing'].includes(j.status) && !printerOnline(j.printers) && <div className="muted" style={{ color: '#8a5a00' }}>Waiting for the printer to come online. It will print automatically.</div>}
-          <div className="muted">Sent {fmt(j.created_at)}{j.completed_at ? ` · Finished ${fmt(j.completed_at)}` : ''}{j.review_note ? ` · ${j.review_note}` : ''}{j.error ? ` · Error: ${j.error}` : ''}</div>
-          {canCancel(j) && mine && (
+        <div className="card jobrow" key={j.id}>
+          <Thumb job={j} />
+          <div>
+            <div className="flex" style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}><b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{j.file_name}</b><Badge s={j.status} /></div>
+            <div className="muted">{j.printers?.name} · {MODES[j.mode]} · {describeSettings(j.settings)}</div>
+            {['queued', 'ready_for_printing'].includes(j.status) && !printerOnline(j.printers) && <div className="muted" style={{ color: '#8a5a00' }}>Waiting for the printer to come online. It will print automatically.</div>}
+            <div className="muted">Sent {fmt(j.created_at)}{j.completed_at ? ` · Finished ${fmt(j.completed_at)}` : ''}{j.review_note ? ` · ${j.review_note}` : ''}{j.error ? ` · Error: ${j.error}` : ''}</div>
+            {(j.page_count || j.sheet_count) && <div className="muted">{j.page_count ? `${j.page_count} page${j.page_count > 1 ? 's' : ''}` : ''}{j.sheet_count ? ` · ${j.sheet_count} printed side${j.sheet_count > 1 ? 's' : ''} per copy` : ''}</div>}
             <div className="flex" style={{ marginTop: 8 }}>
-              {j.status === 'processing' && <span className="muted">Cancel window closes in {left(j)}</span>}
-              <button className="bad" onClick={() => cancel(j.id)}>Cancel print</button>
-            </div>)}
+              <button className="sec" onClick={() => openFile(j)}>Open file{j.archive_size ? ` (${fmtBytes(j.archive_size)})` : ''}</button>
+              {canCancel(j) && mine && <>
+                {j.status === 'processing' && <span className="muted">Cancel window closes in {left(j)}</span>}
+                <button className="bad" onClick={() => cancel(j.id)}>Cancel print</button></>}
+            </div>
+            {j.archive_size && j.file_size > j.archive_size && <div className="muted">Saved copy is {fmtBytes(j.archive_size)} (sent: {fmtBytes(j.file_size)})</div>}
+          </div>
         </div>))}
     </>
   )
@@ -402,7 +418,7 @@ function Approvals() {
     if (error) setErr(error.message); load()
   }
   async function preview(j) {
-    const { data } = await supabase.storage.from('print-files').createSignedUrl(j.file_path, 120)
+    const { data } = await supabase.storage.from('print-files').createSignedUrl(j.archive_path || j.file_path, 120)
     if (data) window.open(data.signedUrl, '_blank')
   }
   return (
