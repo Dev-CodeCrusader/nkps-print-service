@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import { supabase } from './supabase.js'
 import { useBrand, getBrand, setBrand, applyManifest, FONTS } from './brands.js'
-import CropModal from './Crop.jsx'
+import ImageEditor from './ImageEditor.jsx'
 import { Icon, Logo, PrinterDot, printerOnline, printerText, describeSettings, HeroArt } from './ui.jsx'
 
 const MODES = { urgent: 'Urgent', high_priority: 'High priority', normal: 'Normal (needs approval)' }
@@ -164,10 +164,11 @@ function Account({ me, printers, modes }) {
 const defaults = { copies: 1, color: 'bw', duplex: 'one-sided', orientation: 'portrait', paper: 'A4', pages: '', per_sheet: 1, scale: 'fit', collate: true }
 const GRID = { 1: [1, 1], 2: [1, 2], 4: [2, 2], 6: [2, 3], 8: [2, 4] }
 const A4 = [595.28, 841.89]
-function gridInfo(per, orient) {
+function gridInfo(per, orient, mm = 10, gp = 5) {
   let [c, r] = GRID[per]; let [W, H] = A4
   if (orient === 'landscape') { [c, r] = [r, c]; [W, H] = [H, W] }
-  return { c, r, W, H, aspect: (W - 56 - (c - 1) * 14) / c / ((H - 56 - (r - 1) * 14) / r) }
+  const m = mm * 2.8346, g = gp * 2.8346
+  return { c, r, W, H, m, g, aspect: (W - 2 * m - (c - 1) * g) / c / ((H - 2 * m - (r - 1) * g) / r) }
 }
 const MODE_ICON = { urgent: 'bolt', high_priority: 'clock', normal: 'check' }
 
@@ -179,7 +180,10 @@ function NewPrint({ uid, printers, modes, type, done }) {
   const [printerId, setPrinterId] = useState('')
   const [mode, setMode] = useState('')
   const [s, setS] = useState(defaults)
-  const [lay, setLay] = useState({ per_page: 2, copies: 2, orientation: 'portrait' })
+  const [lay, setLay] = useState({ per_page: 2, copies: 2, orientation: 'portrait', fit: 'contain', margin: 10, gap: 5, guides: false })
+  const [urlText, setUrlText] = useState('')
+  const [fetching, setFetching] = useState(false)
+  const [cropFile, setCropFile] = useState(null)
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -188,7 +192,7 @@ function NewPrint({ uid, printers, modes, type, done }) {
   const set = (k) => (e) => setS({ ...s, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
   const printer = printers.find((p) => p.id === printerId)
   const caps = printer?.capabilities || {}
-  const gi = gridInfo(lay.per_page, lay.orientation)
+  const gi = gridInfo(lay.per_page, lay.orientation, Number(lay.margin) || 0, Number(lay.gap) || 0)
 
   if (!printers.length || !modes.length)
     return <div className="card">No printer or print mode has been assigned to your account yet. Ask your admin.</div>
@@ -196,9 +200,36 @@ function NewPrint({ uid, printers, modes, type, done }) {
   function pick(e) {
     const f = e.target.files[0]; setFile(f); setCropped(null); setPreview(''); setErr('')
     if (!f) return
-    if (type === 'photos') { if (!f.type.startsWith('image/')) return setErr('Please choose a photo (JPG or PNG).'); setCropping(true) }
+    if (type === 'photos') { if (!f.type.startsWith('image/')) return setErr('Please choose a photo (JPG, PNG or WebP).'); setCropFile(null); setCropping(true) }
   }
-  function cropDone(blob) { setCropped(blob); setPreview(URL.createObjectURL(blob)); setCropping(false) }
+  function sniff(b) {
+    const u = new Uint8Array(b)
+    if (u[0] === 0xff && u[1] === 0xd8) return 'image/jpeg'
+    if (u[0] === 0x89 && u[1] === 0x50) return 'image/png'
+    if (u[0] === 0x47 && u[1] === 0x49) return 'image/gif'
+    if (u[0] === 0x52 && u[1] === 0x49 && u[8] === 0x57) return 'image/webp'
+    return null
+  }
+  async function fetchUrl() {
+    setErr('')
+    const link = urlText.trim()
+    if (!/^https?:\/\//i.test(link)) return setErr('Paste a full link that starts with http:// or https://')
+    setFetching(true)
+    const { data, error } = await supabase.functions.invoke('fetch-image', { body: { url: link } })
+    if (error) {
+      setFetching(false); let m = error.message
+      try { m = (await error.context.json()).error || m } catch { /* keep message */ }
+      return setErr(m)
+    }
+    const type = sniff(await data.slice(0, 12).arrayBuffer())
+    setFetching(false)
+    if (!type) return setErr('That link did not return a picture we can use (JPG, PNG, WebP or GIF).')
+    let name = 'picture'
+    try { name = decodeURIComponent(new URL(link).pathname.split('/').filter(Boolean).pop() || 'picture').replace(/\.[a-z0-9]{2,5}$/i, '') } catch { /* default */ }
+    const f = new File([data], `${name.slice(0, 60)}.${type.split('/')[1].replace('jpeg', 'jpg')}`, { type })
+    setFile(f); setCropped(null); setPreview(''); setCropFile(null); setCropping(true)
+  }
+  function cropDone(blob) { setCropped(blob); setPreview(URL.createObjectURL(blob)); setCropFile(blob); setCropping(false) }
 
   const noDuplex = type === 'booklet' && caps.duplex === false
   async function send(e) {
@@ -208,7 +239,7 @@ function NewPrint({ uid, printers, modes, type, done }) {
     let upload = file, settings
     if (type === 'photos') {
       upload = new File([cropped], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' })
-      settings = { ...defaults, color: s.color, scale: 'none', orientation: lay.orientation, layout: { type: 'photos', ...lay, copies: Number(lay.copies) } }
+      settings = { ...defaults, color: s.color, scale: 'none', orientation: lay.orientation, layout: { type: 'photos', ...lay, copies: Number(lay.copies), margin: Number(lay.margin) || 0, gap: Number(lay.gap) || 0 } }
     } else if (type === 'booklet') {
       settings = { ...defaults, color: s.color, copies: Number(s.copies), duplex: 'short-edge', scale: 'none', layout: { type: 'booklet' } }
     } else settings = { ...s, copies: Number(s.copies), per_sheet: Number(s.per_sheet) }
@@ -228,14 +259,20 @@ function NewPrint({ uid, printers, modes, type, done }) {
   const titles = { document: 'Print a document', photos: 'Print photos', booklet: 'Book print (A4 booklet)' }
   return (
     <form onSubmit={send}>
-      {cropping && file && <CropModal file={file} cellAspect={gi.aspect} onDone={cropDone} onCancel={() => { setCropping(false); setFile(null) }} />}
+      {cropping && file && <ImageEditor file={file} cellAspect={gi.aspect} onDone={cropDone} onCancel={() => { setCropping(false); if (!cropped) setFile(null) }} />}
       <h3 style={{ marginTop: 4 }}>{titles[type]}</h3>
       <div className="card">
-        <label style={{ marginTop: 0 }}>{type === 'photos' ? 'Photo (JPG or PNG)' : 'File (PDF, Word, Excel, PowerPoint, image, text · max 20 MB)'}</label>
-        <input type="file" accept={type === 'photos' ? 'image/png,image/jpeg' : undefined} onChange={pick} />
+        <label style={{ marginTop: 0 }}>{type === 'photos' ? 'Photo (JPG, PNG or WebP)' : 'File (PDF, Word, Excel, PowerPoint, image, text · max 20 MB)'}</label>
+        <input type="file" accept={type === 'photos' ? 'image/*' : undefined} onChange={pick} />
+        {type === 'photos' && <>
+          <label>Or paste a picture link (we fetch the full-size image)</label>
+          <div className="flex" style={{ flexWrap: 'nowrap' }}>
+            <input placeholder="https://…" value={urlText} onChange={(e) => setUrlText(e.target.value)} />
+            <button type="button" className="sec" style={{ flex: 'none' }} disabled={fetching || !urlText.trim()} onClick={fetchUrl}>{fetching ? 'Fetching…' : 'Fetch'}</button>
+          </div></>}
         {type === 'booklet' && <div className="muted" style={{ marginTop: 8 }}>Your file is arranged as a folded booklet on A4 sheets, printed on both sides. Fold the stack in half to read it like a book.</div>}
         {type === 'photos' && preview && <div className="flex" style={{ marginTop: 10 }}><img src={preview} alt="" style={{ height: 64, borderRadius: 10 }} />
-          <button type="button" className="sec" onClick={() => setCropping(true)}>Re-crop</button></div>}
+          <button type="button" className="sec" onClick={() => setCropping(true)}>Edit photo</button></div>}
       </div>
 
       <div className="card">
@@ -260,9 +297,17 @@ function NewPrint({ uid, printers, modes, type, done }) {
               <option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
             <div><label style={{ marginTop: 0 }}>Colour</label><select value={s.color} onChange={set('color')}><option value="bw">Black & white</option>{caps.color !== false && <option value="color">Colour</option>}</select></div>
           </div>
-          <div className="muted" style={{ marginTop: 10 }}>Preview · {sheets} A4 sheet{sheets > 1 ? 's' : ''}</div>
-          <div className="sheet" style={{ width: gi.W > gi.H ? 260 : 190, aspectRatio: `${gi.W} / ${gi.H}`, gridTemplateColumns: `repeat(${gi.c},1fr)`, gridTemplateRows: `repeat(${gi.r},1fr)` }}>
-            {Array.from({ length: lay.per_page }).map((_, i) => <div key={i}>{preview && i < (Number(lay.copies) || 1) && <img src={preview} alt="" />}</div>)}
+          <div className="row" style={{ marginTop: 10 }}>
+            <div><label style={{ marginTop: 0 }}>How the photo fills each frame</label><select value={lay.fit} onChange={(e) => setLay({ ...lay, fit: e.target.value })}>
+              <option value="contain">Fit inside (whole photo, white edges)</option><option value="cover">Fill (trim the edges)</option><option value="stretch">Stretch to fill (changes proportions)</option></select></div>
+            <div><label style={{ marginTop: 0 }}>Page margin (mm)</label><input type="number" min="0" max="40" value={lay.margin} onChange={(e) => setLay({ ...lay, margin: e.target.value })} /></div>
+            <div><label style={{ marginTop: 0 }}>Gap between photos (mm)</label><input type="number" min="0" max="40" value={lay.gap} onChange={(e) => setLay({ ...lay, gap: e.target.value })} /></div>
+          </div>
+          <label className="chk" style={{ marginTop: 10 }}><input type="checkbox" checked={lay.guides} onChange={(e) => setLay({ ...lay, guides: e.target.checked })} /> Print cut guides between photos</label>
+          <div className="muted" style={{ marginTop: 6 }}>Preview · {sheets} A4 sheet{sheets > 1 ? 's' : ''}</div>
+          <div className="sheet" style={{ width: gi.W > gi.H ? 260 : 190, aspectRatio: `${gi.W} / ${gi.H}`, gridTemplateColumns: `repeat(${gi.c},1fr)`, gridTemplateRows: `repeat(${gi.r},1fr)`,
+            padding: (gi.m * (gi.W > gi.H ? 260 : 190)) / gi.W, gap: (gi.g * (gi.W > gi.H ? 260 : 190)) / gi.W }}>
+            {Array.from({ length: lay.per_page }).map((_, i) => <div key={i}>{preview && i < (Number(lay.copies) || 1) && <img src={preview} alt="" style={{ objectFit: lay.fit === 'stretch' ? 'fill' : lay.fit }} />}</div>)}
           </div>
         </>}
         {type === 'booklet' && <div className="row">
