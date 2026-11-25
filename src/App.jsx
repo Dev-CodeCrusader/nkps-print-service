@@ -4,7 +4,10 @@ import { useBrand, getBrand, setBrand, applyManifest, FONTS } from './brands.js'
 import ImageEditor from './ImageEditor.jsx'
 import Preview from './Preview.jsx'
 import Thumb from './Thumb.jsx'
-import { fmtBytes } from './preview.js'
+import AdminHistory from './AdminHistory.jsx'
+import Analytics from './Analytics.jsx'
+import { fmtBytes, openPdf } from './preview.js'
+import { Banners, AdminAnnouncements, PushToggle } from './Announcements.jsx'
 import { Icon, Logo, PrinterDot, printerOnline, printerText, describeSettings, HeroArt } from './ui.jsx'
 
 const MODES = { urgent: 'Urgent', high_priority: 'High priority', normal: 'Normal (needs approval)' }
@@ -95,11 +98,12 @@ function Shell({ session }) {
           <div className="brandrow"><Logo brand={brand} /><div><b>{brand.name}</b><small>{brand.by}</small></div></div>
           <button className="avatar" onClick={() => setTab('me')}>{(me.full_name || me.email || '?')[0].toUpperCase()}</button>
         </div>
+        <Banners />
         {tab === 'home' && <Home uid={uid} me={me} printers={printers} go={go} />}
         {tab === 'new' && <NewPrint key={newType} uid={uid} printers={printers} modes={modes} type={newType} done={() => setTab('history')} />}
         {tab === 'history' && <Jobs mine uid={uid} />}
         {tab === 'approvals' && <Approvals />}
-        {tab === 'admin' && isAdmin && <Admin />}
+        {tab === 'admin' && isAdmin && <Admin uid={uid} />}
         {tab === 'me' && <Account me={me} printers={printers} modes={modes} />}
       </div>
       <div className="dock">
@@ -121,7 +125,7 @@ function Home({ uid, me, printers, go }) {
     supabase.from('print_jobs').select('id,file_name,status,created_at,settings').eq('user_id', uid).order('created_at', { ascending: false }).limit(8)
       .then(({ data }) => setJobs(data || []))
   }, [uid])
-  const types = [['document', 'doc', 'Document'], ['photos', 'image', 'Photos'], ['booklet', 'book', 'Book print']]
+  const types = [['document', 'doc', 'Document'], ['photos', 'image', 'Photos'], ['booklet', 'book', 'Book print'], ['booklet2', 'book', '2-page booklet']]
   return (
     <>
       <div className="hero">
@@ -159,6 +163,7 @@ function Account({ me, printers, modes }) {
         <label>Your print modes</label><div>{modes.length ? modes.map((m) => <span key={m} className="badge" style={{ marginRight: 6 }}>{MODES[m]}</span>) : <span className="muted">None assigned</span>}</div>
         <label>Your printers</label>{printers.map((p) => <div key={p.id}><PrinterDot p={p} />{p.name} <span className="muted">· {printerText(p)}</span></div>)}
       </div>
+      <PushToggle uid={me.id} />
       <button className="bad" style={{ width: '100%', padding: 14 }} onClick={() => supabase.auth.signOut()}>Sign out</button>
     </>
   )
@@ -182,7 +187,7 @@ function NewPrint({ uid, printers, modes, type, done }) {
   const [cropping, setCropping] = useState(false)
   const [printerId, setPrinterId] = useState('')
   const [mode, setMode] = useState('')
-  const [s, setS] = useState(defaults)
+  const [s, setS] = useState(type === 'booklet2' ? { ...defaults, copies: 2 } : defaults)
   const [lay, setLay] = useState({ per_page: 2, copies: 2, orientation: 'portrait', fit: 'contain', margin: 10, gap: 5, guides: false })
   const [urlText, setUrlText] = useState('')
   const [fetching, setFetching] = useState(false)
@@ -201,9 +206,17 @@ function NewPrint({ uid, printers, modes, type, done }) {
   if (!printers.length || !modes.length)
     return <div className="card">No printer or print mode has been assigned to your account yet. Ask your admin.</div>
 
-  function pick(e) {
-    const f = e.target.files[0]; setFile(f); setCropped(null); setPreview(''); setErr('')
+  async function pick(e) {
+    const input = e.target, f = input.files[0]; setFile(f); setCropped(null); setPreview(''); setErr('')
     if (!f) return
+    if (type === 'booklet2') {
+      const reject = (m) => { setFile(null); input.value = ''; setErr(m) }
+      if (f.type !== 'application/pdf' && !f.name.toLowerCase().endsWith('.pdf')) return reject('The 2-page booklet mode only works with PDF files.')
+      try {
+        const n = (await openPdf(await f.arrayBuffer())).numPages
+        if (n !== 2) return reject(`This mode needs a PDF with exactly 2 pages. Your file has ${n} page${n === 1 ? '' : 's'}.`)
+      } catch { return reject('This PDF could not be read. Please choose another file.') }
+    }
     if (type === 'photos') { if (!f.type.startsWith('image/')) return setErr('Please choose a photo (JPG, PNG or WebP).'); setCropFile(null); setCropping(true) }
   }
   function sniff(b) {
@@ -235,15 +248,19 @@ function NewPrint({ uid, printers, modes, type, done }) {
   }
   function cropDone(blob) { setCropped(blob); setPreview(URL.createObjectURL(blob)); setCropFile(blob); setCropping(false) }
 
-  const noDuplex = type === 'booklet' && caps.duplex === false
+  const noDuplex = (type === 'booklet' || type === 'booklet2') && caps.duplex === false
+  const badCopies = type === 'booklet2' && (!Number.isInteger(Number(s.copies)) || Number(s.copies) < 2 || Number(s.copies) % 2 !== 0)
   async function send(e) {
     e.preventDefault(); setErr('')
     if (!file) return setErr('Choose a file first.')
     if (type === 'photos' && !cropped) return setErr('Crop the photo first.')
+    if (badCopies) return setErr('Enter an even number of copies (2, 4, 6 …) for the 2-page booklet.')
     let upload = file, settings
     if (type === 'photos') {
       upload = new File([cropped], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' })
       settings = { ...defaults, color: s.color, scale: 'none', orientation: lay.orientation, layout: { type: 'photos', ...lay, copies: Number(lay.copies), margin: Number(lay.margin) || 0, gap: Number(lay.gap) || 0 } }
+    } else if (type === 'booklet2') {
+      settings = { ...defaults, color: s.color, copies: Number(s.copies), duplex: 'short-edge', scale: 'none', layout: { type: 'booklet2' } }
     } else if (type === 'booklet') {
       settings = { ...defaults, color: s.color, copies: Number(s.copies), duplex: 'short-edge', scale: 'none', layout: { type: 'booklet' } }
     } else settings = { ...s, copies: Number(s.copies), per_sheet: Number(s.per_sheet) }
@@ -253,27 +270,28 @@ function NewPrint({ uid, printers, modes, type, done }) {
     if (up.error) { setBusy(false); return setErr(up.error.message) }
     const { error } = await supabase.rpc('submit_print_job', {
       p_printer_id: printerId, p_mode: mode, p_file_path: path, p_file_name: file.name,
-      p_file_type: upload.type, p_file_size: upload.size, p_page_count: type === 'photos' ? Number(lay.copies) || 1 : pageCount, p_settings: settings, p_notes: notes || null,
+      p_file_type: upload.type, p_file_size: upload.size, p_page_count: type === 'photos' ? Number(lay.copies) || 1 : type === 'booklet2' ? 2 : pageCount, p_settings: settings, p_notes: notes || null,
     })
     setBusy(false)
     if (error) return setErr(error.message)
     done()
   }
   const sheets = Math.ceil((Number(lay.copies) || 1) / lay.per_page)
-  const titles = { document: 'Print a document', photos: 'Print photos', booklet: 'Book print (A4 booklet)' }
+  const titles = { document: 'Print a document', photos: 'Print photos', booklet: 'Book print (A4 booklet)', booklet2: '2-page booklet (2 copies per sheet)' }
   return (
     <form onSubmit={send}>
       {cropping && file && <ImageEditor file={file} cellAspect={gi.aspect} onDone={cropDone} onCancel={() => { setCropping(false); if (!cropped) setFile(null) }} />}
       <h3 style={{ marginTop: 4 }}>{titles[type]}</h3>
       <div className="card">
         <label style={{ marginTop: 0 }}>{type === 'photos' ? 'Photo (JPG, PNG or WebP)' : 'File (PDF, Word, Excel, PowerPoint, image, text · max 20 MB)'}</label>
-        <input type="file" accept={type === 'photos' ? 'image/*' : undefined} onChange={pick} />
+        <input type="file" accept={type === 'photos' ? 'image/*' : type === 'booklet2' ? 'application/pdf,.pdf' : undefined} onChange={pick} />
         {type === 'photos' && <>
           <label>Or paste a picture link (we fetch the full-size image)</label>
           <div className="flex" style={{ flexWrap: 'nowrap' }}>
             <input placeholder="https://…" value={urlText} onChange={(e) => setUrlText(e.target.value)} />
             <button type="button" className="sec" style={{ flex: 'none' }} disabled={fetching || !urlText.trim()} onClick={fetchUrl}>{fetching ? 'Fetching…' : 'Fetch'}</button>
           </div></>}
+        {type === 'booklet2' && <div className="muted" style={{ marginTop: 8 }}>For a PDF with exactly 2 pages. Pages are laid out 1 | 2 | 1 | 2 on one A4 sheet printed on both sides, so each sheet makes 2 copies. Cut the sheet in the middle, or fold it as a 4-page booklet.</div>}
         {type === 'booklet' && <div className="muted" style={{ marginTop: 8 }}>Your file is arranged as a folded booklet on A4 sheets, printed on both sides. Fold the stack in half to read it like a book.</div>}
         {type === 'photos' && preview && <div className="flex" style={{ marginTop: 10 }}><img src={preview} alt="" style={{ height: 64, borderRadius: 10 }} />
           <button type="button" className="sec" onClick={() => setCropping(true)}>Edit photo</button></div>}
@@ -319,6 +337,12 @@ function NewPrint({ uid, printers, modes, type, done }) {
           <div><label style={{ marginTop: 0 }}>Colour</label><select value={s.color} onChange={set('color')}><option value="bw">Black & white</option>{caps.color !== false && <option value="color">Colour</option>}</select></div>
           {noDuplex && <div className="err">This printer does not do double-sided printing, so Book print is not available on it.</div>}
         </div>}
+        {type === 'booklet2' && <div className="row">
+          <div><label style={{ marginTop: 0 }}>Number of copies (even numbers only)</label><input type="number" min="2" step="2" value={s.copies} onChange={set('copies')} />
+            <div className="muted" style={{ marginTop: 4, color: badCopies ? '#b42318' : undefined }}>{badCopies ? 'Please enter an even number: 2, 4, 6 …' : `${Number(s.copies)} copies = ${Number(s.copies) / 2} A4 sheet${Number(s.copies) / 2 > 1 ? 's' : ''}, printed on both sides`}</div></div>
+          <div><label style={{ marginTop: 0 }}>Colour</label><select value={s.color} onChange={set('color')}><option value="bw">Black & white</option>{caps.color !== false && <option value="color">Colour</option>}</select></div>
+          {noDuplex && <div className="err">This printer does not do double-sided printing, so this mode is not available on it.</div>}
+        </div>}
         {type === 'document' && <>
           <div className="row">
             <div><label style={{ marginTop: 0 }}>Copies</label><input type="number" min="1" max="500" value={s.copies} onChange={set('copies')} /></div>
@@ -344,7 +368,7 @@ function NewPrint({ uid, printers, modes, type, done }) {
       </div>
       {type !== 'photos' && <Preview type={type} file={file} s={s} onPages={setPageCount} />}
       {err && <div className="err">{err}</div>}
-      <button className="pri" disabled={busy || noDuplex}>{busy ? 'Sending…' : 'Send to print'}</button>
+      <button className="pri" disabled={busy || noDuplex || badCopies}>{busy ? 'Sending…' : 'Send to print'}</button>
     </form>
   )
 }
@@ -396,6 +420,7 @@ function Jobs({ mine, uid }) {
                 {j.status === 'processing' && <span className="muted">Cancel window closes in {left(j)}</span>}
                 <button className="bad" onClick={() => cancel(j.id)}>Cancel print</button></>}
             </div>
+            {j.status === 'printing_completed' && !j.archive_path && <div className="muted">Full-quality original kept until {new Date(new Date(j.completed_at).getTime() + 864e5).toLocaleString()}, then stored as a small history copy.</div>}
             {j.archive_size && j.file_size > j.archive_size && <div className="muted">Saved copy is {fmtBytes(j.archive_size)} (sent: {fmtBytes(j.file_size)})</div>}
           </div>
         </div>))}
@@ -440,16 +465,16 @@ function Approvals() {
   )
 }
 
-function Admin() {
+function Admin({ uid }) {
   const [sub, setSub] = useState('users')
   return (
     <>
       <div className="flex" style={{ marginBottom: 12 }}>
-        {['users', 'printers', 'all jobs', 'branding', 'settings'].map((k) => (
+        {['users', 'printers', 'history', 'analytics', 'announcements', 'branding', 'settings'].map((k) => (
           <button key={k} className={sub === k ? 'pri' : 'sec'} style={{ marginTop: 0, width: 'auto', padding: '8px 14px', fontSize: 13 }} onClick={() => setSub(k)}>{k}</button>))}
       </div>
       {sub === 'users' && <Users />}{sub === 'printers' && <Printers />}
-      {sub === 'all jobs' && <Jobs />}{sub === 'branding' && <Branding />}{sub === 'settings' && <Settings />}
+      {sub === 'history' && <AdminHistory />}{sub === 'analytics' && <Analytics />}{sub === 'announcements' && <AdminAnnouncements uid={uid} />}{sub === 'branding' && <Branding />}{sub === 'settings' && <Settings />}
     </>
   )
 }

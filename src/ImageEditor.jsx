@@ -114,14 +114,17 @@ export default function ImageEditor({ file, cellAspect, onDone, onCancel }) {
 
   async function finish() {
     setBusy(true)
-    const m = Math.min(1 / sc, 3600 / Math.max(crop.w, crop.h))
+    const m = Math.min(1 / sc, 6000 / Math.max(crop.w, crop.h), Math.sqrt(16e6 / (crop.w * crop.h))) // keep full resolution, within phone canvas limits
     const W = Math.max(1, Math.round(crop.w * m)), H = Math.max(1, Math.round(crop.h * m))
     const c = document.createElement('canvas'); c.width = W; c.height = H
     const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, W, H)
     x.scale(W / crop.w, H / crop.h); x.translate(-crop.x, -crop.y); x.translate(cx, cy); x.rotate(rad(v.rot))
     x.scale(v.fh ? -1 : 1, v.fv ? -1 : 1); x.scale(v.sx * sc, v.sy * sc); x.drawImage(img, -iw / 2, -ih / 2)
     x.setTransform(1, 0, 0, 1, 0, 0); applyAdjust(x, W, H, v)
-    c.toBlob((b) => onDone(b), 'image/jpeg', 0.93)
+    const enc = (q) => new Promise((r) => c.toBlob(r, 'image/jpeg', q))
+    let b = await enc(0.98)
+    for (const q of [0.95, 0.92, 0.88, 0.84]) { if (b.size <= 18 * 1024 * 1024) break; b = await enc(q) } // stay under the 20 MB upload limit
+    onDone(b)
   }
 
   return (

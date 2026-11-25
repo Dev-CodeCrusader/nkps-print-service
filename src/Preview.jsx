@@ -41,7 +41,12 @@ export default function Preview({ type, file, s, onPages }) {
   const copies = Number(s.copies) || 1
   const lines = []
   let selected = null
-  if (type === 'booklet') {
+  if (type === 'booklet2') {
+    if (total === 2) {
+      lines.push('2 pages → 1 A4 sheet, printed on both sides, makes 2 copies (pages 1 | 2 | 1 | 2)')
+      lines.push(`${copies} copies = ${copies / 2} sheet${copies / 2 > 1 ? 's' : ''} of paper in total`)
+    } else if (total) lines.push(`⚠ This mode needs exactly 2 pages (this file has ${total}).`)
+  } else if (type === 'booklet') {
     if (total) {
       const plan = bookletPlan(total)
       lines.push(`${total} page${total > 1 ? 's' : ''}${info.approx ? ' (approx.)' : ''} → ${plan.sheets.length} A4 sheet${plan.sheets.length > 1 ? 's' : ''} printed on both sides`)
@@ -63,7 +68,7 @@ export default function Preview({ type, file, s, onPages }) {
       else lines.push('The page count is checked when printing.')
     }
   }
-  const plan = type === 'booklet' && total ? bookletPlan(total) : null
+  const plan = type === 'booklet2' && total === 2 ? { sheets: [{ front: [2, 1], back: [2, 1] }], two: true } : type === 'booklet' && total ? bookletPlan(total) : null
   const T = (n) => (n && info.thumbs[n - 1] ? <img src={info.thumbs[n - 1]} alt="" /> : <span>{n || 'blank'}</span>)
   return (
     <div className="card">
@@ -83,6 +88,7 @@ export default function Preview({ type, file, s, onPages }) {
             <div className="side"><b>Front</b><div className="two">{sh.front.map((n, j) => <div key={j} className="pg mini">{T(n)}</div>)}</div></div>
             <div className="side"><b>Back</b><div className="two">{sh.back.map((n, j) => <div key={j} className="pg mini">{T(n)}</div>)}</div></div>
           </div>))}</div>)}
+      {plan?.two && <div className="muted">✂ Cut along the middle fold line for 2 separate copies, or fold the sheet to make a 4-page booklet. Every sheet makes 2 copies.</div>}
       {info.kind === 'docx' && plan && <div className="muted">Word files are shown as page numbers; the exact layout is made when printing.</div>}
     </div>
   )

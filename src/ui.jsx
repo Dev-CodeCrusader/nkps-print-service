@@ -28,6 +28,7 @@ export const printerOnline = (p) => !!p && p.os_status === 'online' && p.last_se
 export function printerText(p) {
   if (!p) return ''
   if (printerOnline(p)) return 'Online · ready to print'
+  if (p.os_status === 'missing' && p.last_seen_at && Date.now() - new Date(p.last_seen_at) < 60000) return 'Printer not found on the print computer · jobs wait in queue'
   if (p.last_seen_at && Date.now() - new Date(p.last_seen_at) < 60000) return 'Printer offline · jobs wait in queue'
   return 'Print service offline · jobs wait in queue'
 }
@@ -36,6 +37,7 @@ export const PrinterDot = ({ p }) => <span className={`dot ${printerOnline(p) ? 
 export function describeSettings(s = {}) {
   const L = s.layout
   if (L?.type === 'photos') return `Photo layout · ${L.copies} photo${L.copies > 1 ? 's' : ''}, ${L.per_page} per A4 page${s.color === 'color' ? '' : ' · B&W'}`
+  if (L?.type === 'booklet2') return `2-page booklet · ${s.copies} cop${s.copies > 1 ? 'ies' : 'y'} (${Math.ceil(s.copies / 2)} A4 sheet${Math.ceil(s.copies / 2) > 1 ? 's' : ''})${s.color === 'color' ? '' : ' · B&W'}`
   if (L?.type === 'booklet') return `Book print (A4 booklet) · ${s.copies} copy${s.copies > 1 ? 's' : ''}${s.color === 'color' ? '' : ' · B&W'}`
   return `${s.copies} copy · ${s.color === 'color' ? 'Colour' : 'B&W'} · ${s.duplex} · ${s.paper}${s.pages ? ` · pages ${s.pages}` : ''}`
 }
