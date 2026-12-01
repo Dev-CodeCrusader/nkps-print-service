@@ -5,6 +5,7 @@ import ImageEditor from './ImageEditor.jsx'
 import Preview from './Preview.jsx'
 import Thumb from './Thumb.jsx'
 import AdminHistory from './AdminHistory.jsx'
+import DropZone from './DropZone.jsx'
 import Analytics from './Analytics.jsx'
 import { fmtBytes, openPdf } from './preview.js'
 import { Banners, AdminAnnouncements, PushToggle } from './Announcements.jsx'
@@ -206,11 +207,12 @@ function NewPrint({ uid, printers, modes, type, done }) {
   if (!printers.length || !modes.length)
     return <div className="card">No printer or print mode has been assigned to your account yet. Ask your admin.</div>
 
-  async function pick(e) {
-    const input = e.target, f = input.files[0]; setFile(f); setCropped(null); setPreview(''); setErr('')
+  async function pick(f) {
+    setFile(f || null); setCropped(null); setPreview(''); setErr('')
     if (!f) return
+    if (type !== 'photos' && !/\.(pdf|docx?|xlsx?|pptx?|png|jpe?g|txt)$/i.test(f.name)) { setFile(null); return setErr('This file type is not supported. Use PDF, Word, Excel, PowerPoint, an image or a text file.') }
     if (type === 'booklet2') {
-      const reject = (m) => { setFile(null); input.value = ''; setErr(m) }
+      const reject = (m) => { setFile(null); setErr(m) }
       if (f.type !== 'application/pdf' && !f.name.toLowerCase().endsWith('.pdf')) return reject('The 2-page booklet mode only works with PDF files.')
       try {
         const n = (await openPdf(await f.arrayBuffer())).numPages
@@ -283,8 +285,9 @@ function NewPrint({ uid, printers, modes, type, done }) {
       {cropping && file && <ImageEditor file={file} cellAspect={gi.aspect} onDone={cropDone} onCancel={() => { setCropping(false); if (!cropped) setFile(null) }} />}
       <h3 style={{ marginTop: 4 }}>{titles[type]}</h3>
       <div className="card">
-        <label style={{ marginTop: 0 }}>{type === 'photos' ? 'Photo (JPG, PNG or WebP)' : 'File (PDF, Word, Excel, PowerPoint, image, text · max 20 MB)'}</label>
-        <input type="file" accept={type === 'photos' ? 'image/*' : type === 'booklet2' ? 'application/pdf,.pdf' : undefined} onChange={pick} />
+        <label style={{ marginTop: 0 }}>{type === 'photos' ? 'Photo' : 'File'}</label>
+        <DropZone file={file} onFile={pick} accept={type === 'photos' ? 'image/*' : type === 'booklet2' ? 'application/pdf,.pdf' : undefined}
+          hint={type === 'photos' ? 'JPG, PNG or WebP' : type === 'booklet2' ? 'PDF with exactly 2 pages · max 20 MB' : 'PDF, Word, Excel, PowerPoint, image or text · max 20 MB'} />
         {type === 'photos' && <>
           <label>Or paste a picture link (we fetch the full-size image)</label>
           <div className="flex" style={{ flexWrap: 'nowrap' }}>

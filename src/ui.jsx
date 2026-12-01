@@ -13,6 +13,7 @@ const P = {
   image: 'M4 5h16v14H4zM8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM4 17l5-5 4 4 3-3 4 4',
   book: 'M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2zM4 19V5M8 7h7',
   hand: 'M12 3v18M3 12h18',
+  upload: 'M12 16V4M7 9l5-5 5 5M4 20h16',
 }
 export const Icon = ({ n, size = 22, sw = 1.9 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round"><path d={P[n]} /></svg>
