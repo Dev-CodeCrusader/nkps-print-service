@@ -3,7 +3,7 @@ import { openPdf, renderPage, parseRange, bookletPlan } from './preview.js'
 
 const EMPTY = { kind: null, pages: null, thumbs: [], url: '', approx: false, err: '' }
 
-export default function Preview({ type, file, s, onPages }) {
+export default function Preview({ type, file, s, onPages, knownPages }) {
   const [info, setInfo] = useState(EMPTY)
   const host = useRef(null)
 
@@ -37,7 +37,7 @@ export default function Preview({ type, file, s, onPages }) {
   }, [file]) // eslint-disable-line
 
   if (!file) return null
-  const total = info.pages
+  const total = type === 'booklet2' && knownPages ? knownPages : info.pages
   const copies = Number(s.copies) || 1
   const lines = []
   let selected = null
@@ -45,7 +45,8 @@ export default function Preview({ type, file, s, onPages }) {
     if (total === 2) {
       lines.push('2 pages → 1 A4 sheet, printed on both sides, makes 2 copies (pages 1 | 2 | 1 | 2)')
       lines.push(`${copies} copies = ${copies / 2} sheet${copies / 2 > 1 ? 's' : ''} of paper in total`)
-    } else if (total) lines.push(`⚠ This mode needs exactly 2 pages (this file has ${total}).`)
+    } else if (total) lines.push(`⚠ This mode needs exactly 2 pages (this file has ${total}${info.approx ? ', approx.' : ''}).`)
+    else lines.push('The page count is checked when printing. The file must have exactly 2 pages.')
   } else if (type === 'booklet') {
     if (total) {
       const plan = bookletPlan(total)

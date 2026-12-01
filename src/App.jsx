@@ -7,7 +7,7 @@ import Thumb from './Thumb.jsx'
 import AdminHistory from './AdminHistory.jsx'
 import DropZone from './DropZone.jsx'
 import Analytics from './Analytics.jsx'
-import { fmtBytes, openPdf } from './preview.js'
+import { fmtBytes, countPages } from './preview.js'
 import { Banners, AdminAnnouncements, PushToggle } from './Announcements.jsx'
 import { Icon, Logo, PrinterDot, printerOnline, printerText, describeSettings, HeroArt } from './ui.jsx'
 
@@ -193,6 +193,7 @@ function NewPrint({ uid, printers, modes, type, done }) {
   const [urlText, setUrlText] = useState('')
   const [fetching, setFetching] = useState(false)
   const [pageCount, setPageCount] = useState(null)
+  const [bk2Pages, setBk2Pages] = useState(null)
   const [cropFile, setCropFile] = useState(null)
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState(false)
@@ -212,12 +213,15 @@ function NewPrint({ uid, printers, modes, type, done }) {
     if (!f) return
     if (type !== 'photos' && !/\.(pdf|docx?|xlsx?|pptx?|png|jpe?g|txt)$/i.test(f.name)) { setFile(null); return setErr('This file type is not supported. Use PDF, Word, Excel, PowerPoint, an image or a text file.') }
     if (type === 'booklet2') {
+      setBk2Pages(null)
       const reject = (m) => { setFile(null); setErr(m) }
-      if (f.type !== 'application/pdf' && !f.name.toLowerCase().endsWith('.pdf')) return reject('The 2-page booklet mode only works with PDF files.')
       try {
-        const n = (await openPdf(await f.arrayBuffer())).numPages
-        if (n !== 2) return reject(`This mode needs a PDF with exactly 2 pages. Your file has ${n} page${n === 1 ? '' : 's'}.`)
-      } catch { return reject('This PDF could not be read. Please choose another file.') }
+        const n = await countPages(f)
+        if (n !== null && n !== 2) return reject(`This mode needs a file with exactly 2 pages. Your file has ${n} page${n === 1 ? '' : 's'}.`)
+        setBk2Pages(n)
+      } catch {
+        if (/\.pdf$/i.test(f.name)) return reject('This PDF could not be read. Please choose another file.')
+      }
     }
     if (type === 'photos') { if (!f.type.startsWith('image/')) return setErr('Please choose a photo (JPG, PNG or WebP).'); setCropFile(null); setCropping(true) }
   }
@@ -272,7 +276,7 @@ function NewPrint({ uid, printers, modes, type, done }) {
     if (up.error) { setBusy(false); return setErr(up.error.message) }
     const { error } = await supabase.rpc('submit_print_job', {
       p_printer_id: printerId, p_mode: mode, p_file_path: path, p_file_name: file.name,
-      p_file_type: upload.type, p_file_size: upload.size, p_page_count: type === 'photos' ? Number(lay.copies) || 1 : type === 'booklet2' ? 2 : pageCount, p_settings: settings, p_notes: notes || null,
+      p_file_type: upload.type, p_file_size: upload.size, p_page_count: type === 'photos' ? Number(lay.copies) || 1 : type === 'booklet2' ? bk2Pages : pageCount, p_settings: settings, p_notes: notes || null,
     })
     setBusy(false)
     if (error) return setErr(error.message)
@@ -286,15 +290,16 @@ function NewPrint({ uid, printers, modes, type, done }) {
       <h3 style={{ marginTop: 4 }}>{titles[type]}</h3>
       <div className="card">
         <label style={{ marginTop: 0 }}>{type === 'photos' ? 'Photo' : 'File'}</label>
-        <DropZone file={file} onFile={pick} accept={type === 'photos' ? 'image/*' : type === 'booklet2' ? 'application/pdf,.pdf' : undefined}
-          hint={type === 'photos' ? 'JPG, PNG or WebP' : type === 'booklet2' ? 'PDF with exactly 2 pages · max 20 MB' : 'PDF, Word, Excel, PowerPoint, image or text · max 20 MB'} />
+        <DropZone file={file} onFile={pick} accept={type === 'photos' ? 'image/*' : undefined}
+          hint={type === 'photos' ? 'JPG, PNG or WebP' : type === 'booklet2' ? 'PDF, Word, PowerPoint… with exactly 2 pages · max 20 MB' : 'PDF, Word, Excel, PowerPoint, image or text · max 20 MB'} />
         {type === 'photos' && <>
           <label>Or paste a picture link (we fetch the full-size image)</label>
           <div className="flex" style={{ flexWrap: 'nowrap' }}>
             <input placeholder="https://…" value={urlText} onChange={(e) => setUrlText(e.target.value)} />
             <button type="button" className="sec" style={{ flex: 'none' }} disabled={fetching || !urlText.trim()} onClick={fetchUrl}>{fetching ? 'Fetching…' : 'Fetch'}</button>
           </div></>}
-        {type === 'booklet2' && <div className="muted" style={{ marginTop: 8 }}>For a PDF with exactly 2 pages. Pages are laid out 1 | 2 | 1 | 2 on one A4 sheet printed on both sides, so each sheet makes 2 copies. Cut the sheet in the middle, or fold it as a 4-page booklet.</div>}
+        {type === 'booklet2' && <div className="muted" style={{ marginTop: 8 }}>For a file with exactly 2 pages (PDF, Word, PowerPoint and more). Pages are laid out 1 | 2 | 1 | 2 on one A4 sheet printed on both sides, so each sheet makes 2 copies. Cut the sheet in the middle, or fold it as a 4-page booklet.</div>}
+        {type === 'booklet2' && file && bk2Pages === null && <div className="muted" style={{ marginTop: 6, color: '#8a5a00' }}>We can’t count the pages of this file type before printing. It must have exactly 2 pages, otherwise the print is rejected. To be sure, export it as a PDF first.</div>}
         {type === 'booklet' && <div className="muted" style={{ marginTop: 8 }}>Your file is arranged as a folded booklet on A4 sheets, printed on both sides. Fold the stack in half to read it like a book.</div>}
         {type === 'photos' && preview && <div className="flex" style={{ marginTop: 10 }}><img src={preview} alt="" style={{ height: 64, borderRadius: 10 }} />
           <button type="button" className="sec" onClick={() => setCropping(true)}>Edit photo</button></div>}
@@ -369,7 +374,7 @@ function NewPrint({ uid, printers, modes, type, done }) {
         <label>Note for approver / operator (optional)</label>
         <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
       </div>
-      {type !== 'photos' && <Preview type={type} file={file} s={s} onPages={setPageCount} />}
+      {type !== 'photos' && <Preview type={type} file={file} s={s} onPages={setPageCount} knownPages={bk2Pages} />}
       {err && <div className="err">{err}</div>}
       <button className="pri" disabled={busy || noDuplex || badCopies}>{busy ? 'Sending…' : 'Send to print'}</button>
     </form>

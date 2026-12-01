@@ -39,3 +39,39 @@ export function bookletPlan(n) {
 }
 
 export const fmtBytes = (b) => (b == null ? '' : b < 1024 ? `${b} B` : b < 1048576 ? `${Math.round(b / 1024)} KB` : `${(b / 1048576).toFixed(1)} MB`)
+
+// reads one text file out of a .docx/.pptx (they are zip files) without any library
+async function zipText(file, entry) {
+  const buf = await file.arrayBuffer(), v = new DataView(buf), u8 = new Uint8Array(buf)
+  let e = -1
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 66000); i--) if (v.getUint32(i, true) === 0x06054b50) { e = i; break }
+  if (e < 0) return null
+  const count = v.getUint16(e + 10, true)
+  let p = v.getUint32(e + 16, true)
+  for (let n = 0; n < count && v.getUint32(p, true) === 0x02014b50; n++) {
+    const method = v.getUint16(p + 10, true), csize = v.getUint32(p + 20, true), nl = v.getUint16(p + 28, true), xl = v.getUint16(p + 30, true), cl = v.getUint16(p + 32, true), off = v.getUint32(p + 42, true)
+    if (new TextDecoder().decode(u8.slice(p + 46, p + 46 + nl)) === entry) {
+      const start = off + 30 + v.getUint16(off + 26, true) + v.getUint16(off + 28, true), data = u8.slice(start, start + csize)
+      if (method === 0) return new TextDecoder().decode(data)
+      const out = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()
+      return new TextDecoder().decode(out)
+    }
+    p += 46 + nl + xl + cl
+  }
+  return null
+}
+
+// number of pages if it can be known before printing, otherwise null
+export async function countPages(file) {
+  const name = file.name.toLowerCase()
+  if (file.type === 'application/pdf' || name.endsWith('.pdf')) return (await openPdf(await file.arrayBuffer())).numPages
+  if (file.type.startsWith('image/')) return 1
+  if (/\.(docx|pptx)$/.test(name)) {
+    try {
+      const xml = await zipText(file, 'docProps/app.xml')
+      const m = xml && xml.match(name.endsWith('.docx') ? /<Pages>(\d+)<\/Pages>/ : /<Slides>(\d+)<\/Slides>/)
+      return m ? Number(m[1]) : null
+    } catch { return null }
+  }
+  return null
+}
