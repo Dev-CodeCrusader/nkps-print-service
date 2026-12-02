@@ -119,12 +119,13 @@ export default function AdminHistory() {
         <div className="card jobrow" key={j.id}>
           <Thumb job={j} />
           <div>
-            <div className="flex sp" style={{ flexWrap: 'nowrap' }}><b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{j.file_name}</b><span className={`badge ${j.status}`}>{STATUS[j.status]}</span></div>
+            <div className="flex sp" style={{ flexWrap: 'nowrap' }}><b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{j.file_name}</b><span className={`badge ${j.needs_review && j.status === 'failed' ? 'processing' : j.status}`}>{j.needs_review && j.status === 'failed' ? 'Needs confirmation' : STATUS[j.status]}</span></div>
             <div className="muted"><b>{j.profiles?.full_name || j.profiles?.email}</b> · {j.printers?.name} · {MODES[j.mode]} · {TYPES[j.settings?.layout?.type || 'document']}</div>
             <div className="muted">{describeSettings(j.settings)}</div>
             <div className="muted">Sent {fmtDate(j.created_at)}{j.completed_at ? ` · Finished ${fmtDate(j.completed_at)}` : ''}{j.reviewer ? ` · Reviewed by ${j.reviewer.full_name || j.reviewer.email}` : ''}{j.review_note ? ` · ${j.review_note}` : ''}</div>
             {(j.page_count || j.sheet_count || j.file_size) && <div className="muted">{j.page_count ? `${j.page_count} page${j.page_count > 1 ? 's' : ''}` : ''}{j.sheet_count ? ` · ${j.sheet_count} printed side${j.sheet_count > 1 ? 's' : ''} per copy` : ''}{j.file_size ? ` · sent ${fmtBytes(j.file_size)}` : ''}{j.archive_size ? ` · stored ${fmtBytes(j.archive_size)}` : ''}</div>}
             {j.notes && <div className="muted">Note: {j.notes}</div>}
+            {j.confirm_note && <div className="muted">{j.confirm_note} · {fmtDate(j.confirmed_at)}{j.attempts ? ` · retried ${j.attempts}×` : ''}</div>}
             {j.error && <div className="err">Error: {j.error}</div>}
             <div className="flex" style={{ marginTop: 8 }}>
               <button className="sec" onClick={() => openFile(j)}>Open file</button>

@@ -77,3 +77,4 @@ table.t{width:100%;border-collapse:collapse;font-size:13px}table.t th,table.t td
 .drop.has{padding:12px 14px;text-align:left;border-style:solid}
 .dz-empty{display:grid;gap:4px;justify-items:center}.dz-ic{display:grid;place-items:center;width:48px;height:48px;border-radius:14px;background:var(--tint2);color:var(--brand)}
 .dz-file{display:flex;gap:12px;align-items:center}.dz-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dock .cnt{position:absolute;top:0;right:2px;min-width:18px;height:18px;border-radius:9px;background:#ef4444;color:#fff;font:700 11px var(--font);display:grid;place-items:center;padding:0 4px;font-style:normal}

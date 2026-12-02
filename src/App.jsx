@@ -6,6 +6,7 @@ import Preview from './Preview.jsx'
 import Thumb from './Thumb.jsx'
 import AdminHistory from './AdminHistory.jsx'
 import DropZone from './DropZone.jsx'
+import Confirmations from './Confirm.jsx'
 import Analytics from './Analytics.jsx'
 import { fmtBytes, countPages } from './preview.js'
 import { Banners, AdminAnnouncements, PushToggle } from './Announcements.jsx'
@@ -18,7 +19,9 @@ const STATUS = {
   cancelled: 'Cancelled', rejected: 'Rejected', failed: 'Failed',
 }
 const fmt = (d) => (d ? new Date(d).toLocaleString() : '')
-const Badge = ({ s }) => <span className={`badge ${s}`}>{STATUS[s] || s}</span>
+const Badge = ({ s, review }) => (review && s === 'failed'
+  ? <span className="badge processing">Checking printout</span>
+  : <span className={`badge ${s}`}>{STATUS[s] || s}</span>)
 
 export default function App() {
   const [session, setSession] = useState(undefined)
@@ -71,6 +74,7 @@ function Shell({ session }) {
   const [printers, setPrinters] = useState([])
   const [modes, setModes] = useState([])
   const [approver, setApprover] = useState(false)
+  const [reviewCount, setReviewCount] = useState(0)
   const [tab, setTab] = useState('home')
   const [newType, setNewType] = useState('document')
   const [, tickState] = useState(0)
@@ -84,14 +88,15 @@ function Shell({ session }) {
     ])
     setMe(p.data); setPrinters((up.data || []).map((x) => x.printers).filter((x) => x && x.is_active && !x.deleted_at))
     setModes((um.data || []).map((x) => x.mode)); setApprover((ap.data || []).length > 0)
+    if (p.data?.role === 'admin') { const { count } = await supabase.from('print_jobs').select('id', { count: 'exact', head: true }).eq('needs_review', true); setReviewCount(count || 0) } else setReviewCount(0)
   }, [uid])
   useEffect(() => { load(); const t = setInterval(() => { load(); tickState((n) => n + 1) }, 15000); return () => clearInterval(t) }, [load])
 
   if (!me) return null
   const isAdmin = me.role === 'admin'
   const go = (t, type) => { if (type) setNewType(type); setTab(t) }
-  const Btn = ({ k, icon, label }) => (
-    <button className={tab === k ? 'on' : ''} onClick={() => go(k)}><Icon n={icon} /><span>{label}</span></button>)
+  const Btn = ({ k, icon, label, count }) => (
+    <button className={tab === k ? 'on' : ''} onClick={() => go(k)}><Icon n={icon} /><span>{label}</span>{count > 0 && <i className="cnt">{count}</i>}</button>)
   return (
     <>
       <div className="app">
@@ -100,6 +105,9 @@ function Shell({ session }) {
           <button className="avatar" onClick={() => setTab('me')}>{(me.full_name || me.email || '?')[0].toUpperCase()}</button>
         </div>
         <Banners />
+        {isAdmin && reviewCount > 0 && tab !== 'admin' && (
+          <div className="notice" style={{ borderLeftColor: '#dc2626', background: '#fff1f0', cursor: 'pointer' }} onClick={() => setTab('admin')}>
+            <span className="ni">⚠️</span><div><b style={{ color: '#b42318' }}>{reviewCount} print{reviewCount > 1 ? 's' : ''} need{reviewCount > 1 ? '' : 's'} your confirmation</b><div>Tap to check the printer and confirm what happened.</div></div></div>)}
         {tab === 'home' && <Home uid={uid} me={me} printers={printers} go={go} />}
         {tab === 'new' && <NewPrint key={newType} uid={uid} printers={printers} modes={modes} type={newType} done={() => setTab('history')} />}
         {tab === 'history' && <Jobs mine uid={uid} />}
@@ -112,7 +120,7 @@ function Shell({ session }) {
         <Btn k="history" icon="history" label="History" />
         <button className="fab" onClick={() => go('new', 'document')} aria-label="New print"><Icon n="printer" size={28} /></button>
         {(approver || isAdmin) ? <Btn k="approvals" icon="check" label="Approvals" /> : null}
-        {isAdmin ? <Btn k="admin" icon="shield" label="Admin" /> : null}
+        {isAdmin ? <Btn k="admin" icon="shield" label="Admin" count={reviewCount} /> : null}
         <Btn k="me" icon="user" label="Account" />
       </div>
     </>
@@ -123,7 +131,7 @@ function Home({ uid, me, printers, go }) {
   const brand = useBrand()
   const [jobs, setJobs] = useState([])
   useEffect(() => {
-    supabase.from('print_jobs').select('id,file_name,status,created_at,settings').eq('user_id', uid).order('created_at', { ascending: false }).limit(8)
+    supabase.from('print_jobs').select('id,file_name,status,created_at,settings,needs_review').eq('user_id', uid).order('created_at', { ascending: false }).limit(8)
       .then(({ data }) => setJobs(data || []))
   }, [uid])
   const types = [['document', 'doc', 'Document'], ['photos', 'image', 'Photos'], ['booklet', 'book', 'Book print'], ['booklet2', 'book', '2-page booklet']]
@@ -150,7 +158,7 @@ function Home({ uid, me, printers, go }) {
         {jobs.map((j) => (
           <div className="tile" key={j.id}>
             <div className="ft">{(j.file_name.split('.').pop() || 'file').slice(0, 4).toUpperCase()}</div>
-            <b>{j.file_name}</b><div className="muted" style={{ margin: '2px 0 8px' }}>{fmt(j.created_at)}</div><Badge s={j.status} />
+            <b>{j.file_name}</b><div className="muted" style={{ margin: '2px 0 8px' }}>{fmt(j.created_at)}</div><Badge s={j.status} review={j.needs_review} />
           </div>))}
       </div>
     </>
@@ -417,7 +425,7 @@ function Jobs({ mine, uid }) {
         <div className="card jobrow" key={j.id}>
           <Thumb job={j} />
           <div>
-            <div className="flex" style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}><b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{j.file_name}</b><Badge s={j.status} /></div>
+            <div className="flex" style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}><b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{j.file_name}</b><Badge s={j.status} review={j.needs_review} /></div>
             <div className="muted">{j.printers?.name} · {MODES[j.mode]} · {describeSettings(j.settings)}</div>
             {['queued', 'ready_for_printing'].includes(j.status) && !printerOnline(j.printers) && <div className="muted" style={{ color: '#8a5a00' }}>Waiting for the printer to come online. It will print automatically.</div>}
             <div className="muted">Sent {fmt(j.created_at)}{j.completed_at ? ` · Finished ${fmt(j.completed_at)}` : ''}{j.review_note ? ` · ${j.review_note}` : ''}{j.error ? ` · Error: ${j.error}` : ''}</div>
@@ -428,6 +436,7 @@ function Jobs({ mine, uid }) {
                 {j.status === 'processing' && <span className="muted">Cancel window closes in {left(j)}</span>}
                 <button className="bad" onClick={() => cancel(j.id)}>Cancel print</button></>}
             </div>
+            {j.needs_review && j.status === 'failed' && <div className="muted" style={{ color: '#8a5a00' }}>The admin is checking whether this printout came out. Please do not send it again yet.</div>}
             {j.status === 'printing_completed' && !j.archive_path && <div className="muted">Full-quality original kept until {new Date(new Date(j.completed_at).getTime() + 864e5).toLocaleString()}, then stored as a small history copy.</div>}
             {j.archive_size && j.file_size > j.archive_size && <div className="muted">Saved copy is {fmtBytes(j.archive_size)} (sent: {fmtBytes(j.file_size)})</div>}
           </div>
@@ -477,6 +486,7 @@ function Admin({ uid }) {
   const [sub, setSub] = useState('users')
   return (
     <>
+      <Confirmations />
       <div className="flex" style={{ marginBottom: 12 }}>
         {['users', 'printers', 'history', 'analytics', 'announcements', 'branding', 'settings'].map((k) => (
           <button key={k} className={sub === k ? 'pri' : 'sec'} style={{ marginTop: 0, width: 'auto', padding: '8px 14px', fontSize: 13 }} onClick={() => setSub(k)}>{k}</button>))}
